@@ -1,0 +1,290 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeSlug from "rehype-slug";
+import rehypeKatex from "rehype-katex";
+import katexCss from "katex/dist/katex.min.css?inline";
+import newsprintCss from "./themes/newsprint.css?inline";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { confirm, open, save } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import "./Reader.css";
+
+const filters = [{ name: "Markdown", extensions: ["md", "markdown"] }];
+const themeKey = "markdown-reader-css";
+const selectedThemeKey = "markdown-reader-theme";
+const read = (path: string) => invoke<string>("read_external_file", { path });
+const pageCss = `
+  body { margin: 0; color: #28302e; font: 17px/1.8 Georgia, "Microsoft YaHei", serif; }
+  #write { max-width: 76ch; margin: auto; padding: 32px clamp(20px, 5vw, 64px) 80px; overflow-wrap: anywhere; }
+  h1, h2, h3 { line-height: 1.3; } h1 { font-size: 2em; }
+  img { max-width: 100%; } pre, .katex-display { overflow-x: auto; }
+  pre { background: #f3f4f1; padding: 14px; border-radius: 5px; }
+  blockquote { margin-left: 0; border-left: 3px solid #c5d0c8; padding-left: 1em; }
+  table { border-collapse: collapse; } td, th { border: 1px solid #ccc; padding: .35em .7em; }
+`;
+
+function Preview({
+  content,
+  path,
+  theme,
+  scale,
+  onWheel,
+}: {
+  content: string;
+  path: string;
+  theme: string;
+  scale: number;
+  onWheel: (event: WheelEvent) => void;
+}) {
+  const [body, setBody] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    const doc = body?.ownerDocument;
+    doc?.addEventListener("wheel", onWheel, { passive: false });
+    return () => doc?.removeEventListener("wheel", onWheel);
+  }, [body, onWheel]);
+  const documentContent = useMemo(
+    () =>
+      body && (
+        <Markdown
+          remarkPlugins={[remarkGfm, remarkMath]}
+          rehypePlugins={[rehypeKatex, rehypeSlug]}
+          components={{
+            a: ({ href, children }) => (
+              <a
+                href={href}
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (href?.startsWith("#"))
+                    body.ownerDocument.getElementById(href.slice(1))?.scrollIntoView();
+                  else if (href && /^https?:\/\//i.test(href)) void openUrl(href);
+                }}
+              >
+                {children}
+              </a>
+            ),
+            img: ({ src, alt }) => {
+              const folder = path.replace(/[^/\\]+$/, "");
+              const relative = typeof src === "string" && !/^(?:[a-z]+:|\/|\\)/i.test(src);
+              return (
+                <img
+                  alt={alt ?? ""}
+                  src={relative && folder ? convertFileSrc(folder + src!) : src}
+                />
+              );
+            },
+          }}
+        >
+          {content}
+        </Markdown>
+      ),
+    [body, content, path],
+  );
+  return (
+    <>
+      <iframe
+        title="Markdown 预览"
+        sandbox="allow-same-origin"
+        srcDoc="<!doctype html><html><head><meta charset=utf-8></head><body></body></html>"
+        onLoad={(event) => setBody(event.currentTarget.contentDocument?.body ?? null)}
+      />
+      {body &&
+        createPortal(
+          <>
+            <style>{katexCss}</style>
+            <style>{pageCss}</style>
+            <style>{theme}</style>
+            <article id="write" className="markdown-body" style={{ zoom: scale }}>
+              {documentContent}
+            </article>
+          </>,
+          body,
+        )}
+    </>
+  );
+}
+
+export default function Reader() {
+  const [path, setPath] = useState("");
+  const [content, setContent] = useState("");
+  const [saved, setSaved] = useState("");
+  const [editing, setEditing] = useState(true);
+  const [zoomPercent, setZoomPercent] = useState(100);
+  const targetZoom = useRef(100);
+  const zoomFrame = useRef<number | null>(null);
+  const onWheel = useCallback((event: WheelEvent) => {
+    if (!event.ctrlKey || event.deltaY === 0) return;
+    event.preventDefault();
+    const change = Math.sign(event.deltaY) * 5;
+    targetZoom.current = Math.max(60, Math.min(200, targetZoom.current - change));
+    if (zoomFrame.current === null) {
+      zoomFrame.current = requestAnimationFrame(() => {
+        zoomFrame.current = null;
+        setZoomPercent(targetZoom.current);
+      });
+    }
+  }, []);
+  useEffect(() => {
+    window.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      window.removeEventListener("wheel", onWheel);
+      if (zoomFrame.current !== null) cancelAnimationFrame(zoomFrame.current);
+      zoomFrame.current = null;
+    };
+  }, [onWheel]);
+  const [customCss, setCustomCss] = useState(() => localStorage.getItem(themeKey) ?? "");
+  const [selectedTheme, setSelectedTheme] = useState(() => {
+    const stored = localStorage.getItem(selectedThemeKey);
+    if (stored === "default" || stored === "newsprint") return stored;
+    return customCss ? "custom" : "default";
+  });
+  const themes: Record<string, string> = {
+    default: "",
+    newsprint: newsprintCss,
+    custom: customCss,
+  };
+  function selectTheme(name: string) {
+    localStorage.setItem(selectedThemeKey, name);
+    setSelectedTheme(name);
+  }
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const lock = useRef(false);
+  const dirty = content !== saved;
+  const name = path.split(/[\\/]/).pop() || "未命名.md";
+
+  async function perform(action: () => Promise<void>) {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+  const discard = () =>
+    !dirty || confirm("放弃当前文档尚未保存的修改？", { title: "花笺", kind: "warning" });
+  async function openFile(selected?: string) {
+    const file = selected ?? (await open({ filters }));
+    if (!file || !(await discard())) return;
+    const text = await read(file);
+    setContent(text);
+    setSaved(text);
+    setPath(file);
+    setEditing(false);
+  }
+  async function saveFile() {
+    const file = path || (await save({ filters, defaultPath: "未命名.md" }));
+    if (!file) return;
+    if (
+      path &&
+      (await read(path)) !== saved &&
+      !(await confirm("磁盘上的文件已更改。覆盖这些更改？", { kind: "warning" }))
+    )
+      return;
+    const output = saved.includes("\r\n") ? content.replace(/\r?\n/g, "\r\n") : content;
+    await invoke("save_external_file", { path: file, content: output });
+    setContent(output);
+    setPath(file);
+    setSaved(output);
+  }
+  async function importTheme() {
+    const file = await open({ filters: [{ name: "CSS", extensions: ["css"] }] });
+    if (!file) return;
+    const css = await read(file);
+    localStorage.setItem(themeKey, css);
+    setCustomCss(css);
+    selectTheme(css ? "custom" : "default");
+  }
+  const actions = useRef({ openFile, saveFile, discard });
+  actions.current = { openFile, saveFile, discard };
+  useEffect(() => {
+    const win = getCurrentWindow();
+    const startup = () =>
+      perform(async () => {
+        const file = await invoke<string | null>("take_startup_file");
+        if (file) await actions.current.openFile(file);
+      });
+    const opened = listen("document-opened", startup);
+    void opened.then(startup).catch((e) => setError(String(e)));
+    const closing = win.onCloseRequested((event) => {
+      event.preventDefault();
+      void perform(async () => {
+        if (await actions.current.discard()) await win.destroy();
+      });
+    });
+    function key(event: KeyboardEvent) {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const k = event.key.toLowerCase();
+      if (k !== "o" && k !== "s") return;
+      event.preventDefault();
+      void perform(k === "s" ? actions.current.saveFile : actions.current.openFile);
+    }
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("keydown", key);
+      for (const sub of [opened, closing]) void sub.then((off) => off());
+    };
+  }, []);
+  return (
+    <main className="reader">
+      <header>
+        <strong title={path}>
+          {name}
+          {dirty && " •"}
+        </strong>
+        <button disabled={busy} onClick={() => void perform(openFile)}>
+          打开
+        </button>
+        <button disabled={busy} onClick={() => setEditing(!editing)}>
+          {editing ? "预览" : "编辑"}
+        </button>
+        <button disabled={busy || (!dirty && !!path)} onClick={() => void perform(saveFile)}>
+          保存
+        </button>
+        <button disabled={busy} onClick={() => void perform(importTheme)}>
+          导入主题
+        </button>
+        <select
+          aria-label="预览主题"
+          title="预览主题"
+          value={selectedTheme}
+          onChange={(e) => selectTheme(e.target.value)}
+        >
+          <option value="default">默认主题</option>
+          <option value="newsprint">Newsprint</option>
+          {customCss && <option value="custom">自定义主题</option>}
+        </select>
+      </header>
+      {error && <p role="alert">{error}</p>}
+      {editing ? (
+        <textarea
+          aria-label="Markdown 源文"
+          placeholder="写下 Markdown…"
+          spellCheck={false}
+          readOnly={busy}
+          style={{ fontSize: (16 * zoomPercent) / 100 }}
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+        />
+      ) : (
+        <Preview
+          content={content}
+          path={path}
+          theme={themes[selectedTheme]}
+          scale={zoomPercent / 100}
+          onWheel={onWheel}
+        />
+      )}
+    </main>
+  );
+}

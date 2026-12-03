@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "taskkill /F /IM floral-notepaper.exe 2>nul & taskkill /F /IM 花笺.exe 2>nul & npm run build",
+    "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -17,11 +17,11 @@
         "title": "花笺",
         "width": 1180,
         "height": 760,
-        "minWidth": 900,
-        "minHeight": 620,
-        "decorations": false,
-        "transparent": true,
-        "visible": false,
+        "minWidth": 440,
+        "minHeight": 320,
+        "decorations": true,
+        "transparent": false,
+        "visible": true,
         "dragDropEnabled": true
       }
     ],
@@ -58,12 +58,6 @@
         "ext": ["md", "markdown"],
         "name": "Markdown Document",
         "description": "Markdown document file",
-        "role": "Editor"
-      },
-      {
-        "ext": ["txt"],
-        "name": "Text Document",
-        "description": "Plain text file",
         "role": "Editor"
       }
     ],

@@ -1,0 +1,71 @@
+:root {
+  font:
+    15px system-ui,
+    sans-serif;
+  color: #292e2c;
+  background: #fafaf8;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+.reader {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+.reader header {
+  padding: 9px 16px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #fafaf8;
+  border-bottom: 1px solid #dedfd9;
+}
+.reader header strong {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.reader button {
+  font: inherit;
+  font-size: 13px;
+  border: 0;
+  border-radius: 5px;
+  padding: 6px 9px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.reader button:hover,
+.reader button:focus-visible {
+  background: #e4e9e4;
+}
+.reader button:disabled {
+  opacity: 0.45;
+}
+.reader textarea,
+.reader iframe {
+  border: 0;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  background: white;
+}
+.reader textarea {
+  padding: 32px max(24px, calc((100% - 76ch) / 2));
+  font:
+    16px/1.75 Consolas,
+    monospace;
+  resize: none;
+  outline-offset: -2px;
+}
+.reader [role="alert"] {
+  margin: 0;
+  padding: 8px 16px;
+  color: #8b2e20;
+}
