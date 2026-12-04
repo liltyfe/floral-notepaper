@@ -3,6 +3,10 @@ import { createPortal } from "react-dom";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
+import { visit } from "unist-util-visit";
+import { toString } from "mdast-util-to-string";
 import rehypeSlug from "rehype-slug";
 import rehypeKatex from "rehype-katex";
 import katexCss from "katex/dist/katex.min.css?inline";
@@ -109,8 +113,63 @@ function Preview({
 }
 
 export default function Reader() {
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const documentPane = useRef<HTMLDivElement>(null);
   const [path, setPath] = useState("");
   const [content, setContent] = useState("");
+  const outline = useMemo(() => {
+    const headings: { title: string; level: number; offset: number; id: string }[] = [];
+    const occurrences = new Map<string, number>();
+    if (outlineOpen) {
+      const source = content.replace(/\r\n?/g, "\n");
+      const tree = unified().use(remarkParse).use(remarkGfm).use(remarkMath).parse(source);
+      visit(tree, "heading", (node) => {
+        const title = toString(node) || "无标题";
+        const key = JSON.stringify([node.depth, title]);
+        const count = occurrences.get(key) ?? 0;
+        occurrences.set(key, count + 1);
+        headings.push({
+          title,
+          level: node.depth,
+          offset: node.position!.start.offset!,
+          id: key + count,
+        });
+      });
+    }
+    return headings;
+  }, [content, outlineOpen]);
+  function toggleHeading(id: string) {
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+  const visibleHeadings = useMemo(() => {
+    let hiddenBelow = 7;
+    return outline.flatMap((heading, index) => {
+      if (heading.level > hiddenBelow) return [];
+      const hasChildren = (outline[index + 1]?.level ?? 0) > heading.level;
+      hiddenBelow = hasChildren && collapsed.has(heading.id) ? heading.level : 7;
+      return [{ heading, index, hasChildren }];
+    });
+  }, [outline, collapsed]);
+  function jumpToHeading(index: number) {
+    const editor = documentPane.current?.querySelector("textarea");
+    if (editor) {
+      const offset = outline[index].offset;
+      editor.focus();
+      editor.setSelectionRange(offset, offset);
+      // Focusing the new caret position also scrolls wrapped source lines into view.
+      editor.blur();
+      editor.focus();
+      return;
+    }
+    const doc = documentPane.current?.querySelector("iframe")?.contentDocument;
+    doc?.querySelectorAll("#write :is(h1,h2,h3,h4,h5,h6)")[index]?.scrollIntoView();
+  }
   const [saved, setSaved] = useState("");
   const [editing, setEditing] = useState(true);
   const [zoomPercent, setZoomPercent] = useState(100);
@@ -180,6 +239,7 @@ export default function Reader() {
     setContent(text);
     setSaved(text);
     setPath(file);
+    setCollapsed(new Set());
     setEditing(false);
   }
   async function saveFile() {
@@ -238,6 +298,13 @@ export default function Reader() {
   return (
     <main className="reader">
       <header>
+        <button
+          aria-expanded={outlineOpen}
+          aria-controls="document-outline"
+          onClick={() => setOutlineOpen(!outlineOpen)}
+        >
+          大纲
+        </button>
         <strong title={path}>
           {name}
           {dirty && " •"}
@@ -266,25 +333,85 @@ export default function Reader() {
         </select>
       </header>
       {error && <p role="alert">{error}</p>}
-      {editing ? (
-        <textarea
-          aria-label="Markdown 源文"
-          placeholder="写下 Markdown…"
-          spellCheck={false}
-          readOnly={busy}
-          style={{ fontSize: (16 * zoomPercent) / 100 }}
-          value={content}
-          onChange={(e) => setContent(e.target.value)}
-        />
-      ) : (
-        <Preview
-          content={content}
-          path={path}
-          theme={themes[selectedTheme]}
-          scale={zoomPercent / 100}
-          onWheel={onWheel}
-        />
-      )}
+      <div className="document-pane" ref={documentPane}>
+        <nav id="document-outline" aria-label="文档大纲" hidden={!outlineOpen}>
+          {outlineOpen && outline.length > 0 && (
+            <select
+              aria-label="按标题等级展开"
+              value=""
+              onChange={(event) => {
+                const level = Number(event.target.value);
+                setCollapsed(
+                  new Set(
+                    outline
+                      .filter((heading, index) => {
+                        const childLevel = outline[index + 1]?.level ?? 0;
+                        return childLevel > heading.level && childLevel > level;
+                      })
+                      .map((heading) => heading.id),
+                  ),
+                );
+              }}
+            >
+              <option value="" disabled>
+                按等级展开
+              </option>
+              {[1, 2, 3, 4, 5, 6].map((level) => (
+                <option key={level} value={level}>
+                  {level === 6 ? "全部展开" : `展开到 H${level}`}
+                </option>
+              ))}
+            </select>
+          )}
+          {outlineOpen &&
+            (outline.length ? (
+              visibleHeadings.map(({ heading, index, hasChildren }) => (
+                <div
+                  className="outline-row"
+                  key={heading.id}
+                  style={{ paddingInlineStart: (heading.level - 1) * 12 }}
+                >
+                  {hasChildren ? (
+                    <button
+                      className="outline-toggle"
+                      aria-expanded={!collapsed.has(heading.id)}
+                      aria-label={(collapsed.has(heading.id) ? "展开 " : "收起 ") + heading.title}
+                      onClick={() => toggleHeading(heading.id)}
+                    >
+                      {collapsed.has(heading.id) ? "▸" : "▾"}
+                    </button>
+                  ) : (
+                    <span className="outline-toggle" />
+                  )}
+                  <button title={heading.title} onClick={() => jumpToHeading(index)}>
+                    {heading.title}
+                  </button>
+                </div>
+              ))
+            ) : (
+              <p>文档暂无标题</p>
+            ))}
+        </nav>
+        {editing ? (
+          <textarea
+            aria-label="Markdown 源文"
+            placeholder="写下 Markdown…"
+            spellCheck={false}
+            readOnly={busy}
+            style={{ fontSize: (16 * zoomPercent) / 100 }}
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+          />
+        ) : (
+          <Preview
+            content={content}
+            path={path}
+            theme={themes[selectedTheme]}
+            scale={zoomPercent / 100}
+            onWheel={onWheel}
+          />
+        )}
+      </div>
     </main>
   );
 }

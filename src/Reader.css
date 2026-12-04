@@ -69,3 +69,43 @@ body {
   padding: 8px 16px;
   color: #8b2e20;
 }
+.document-pane {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.document-pane > iframe,
+.document-pane > textarea {
+  min-width: 0;
+}
+#document-outline {
+  width: min(240px, 32%);
+  overflow: auto;
+  padding: 10px 5px;
+  border-right: 1px solid #dedfd9;
+}
+#document-outline button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#document-outline p {
+  font-size: 13px;
+  padding-inline: 8px;
+}
+#document-outline select {
+  margin: 0 0 8px 4px;
+  max-width: 100%;
+}
+.outline-row {
+  display: flex;
+  align-items: center;
+}
+#document-outline .outline-toggle {
+  flex: 0 0 22px;
+  padding: 6px 0;
+  text-align: center;
+}
