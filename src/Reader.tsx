@@ -116,6 +116,20 @@ export default function Reader() {
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const documentPane = useRef<HTMLDivElement>(null);
+  const [preferredWidth, setPreferredWidth] = useState(240);
+  const [paneWidth, setPaneWidth] = useState(() => window.innerWidth);
+  const dragOffset = useRef(0);
+  useEffect(() => {
+    const pane = documentPane.current;
+    if (!pane) return;
+    const observer = new ResizeObserver(([entry]) => setPaneWidth(entry.contentRect.width));
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, []);
+  const maxOutlineWidth = Math.max(0, Math.floor(paneWidth - 208));
+  const minOutlineWidth = Math.min(140, maxOutlineWidth);
+  const clampWidth = (width: number) => Math.max(minOutlineWidth, Math.min(width, maxOutlineWidth));
+  const outlineWidth = clampWidth(preferredWidth);
   const [path, setPath] = useState("");
   const [content, setContent] = useState("");
   const outline = useMemo(() => {
@@ -206,6 +220,14 @@ export default function Reader() {
     newsprint: newsprintCss,
     custom: customCss,
   };
+  const activeCss = themes[selectedTheme];
+  const outlineCss = useMemo(() => {
+    if (!activeCss) return "";
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(activeCss);
+    const rules = Array.from(sheet.cssRules, (rule) => rule.cssText).join("\n");
+    return `@scope (#document-outline) { ${rules} }`;
+  }, [activeCss]);
   function selectTheme(name: string) {
     localStorage.setItem(selectedThemeKey, name);
     setSelectedTheme(name);
@@ -297,6 +319,7 @@ export default function Reader() {
   }, []);
   return (
     <main className="reader">
+      <style>{outlineCss}</style>
       <header>
         <button
           aria-expanded={outlineOpen}
@@ -334,7 +357,12 @@ export default function Reader() {
       </header>
       {error && <p role="alert">{error}</p>}
       <div className="document-pane" ref={documentPane}>
-        <nav id="document-outline" aria-label="文档大纲" hidden={!outlineOpen}>
+        <nav
+          id="document-outline"
+          aria-label="文档大纲"
+          hidden={!outlineOpen}
+          style={{ width: outlineWidth }}
+        >
           {outlineOpen && outline.length > 0 && (
             <select
               aria-label="按标题等级展开"
@@ -368,6 +396,7 @@ export default function Reader() {
               visibleHeadings.map(({ heading, index, hasChildren }) => (
                 <div
                   className="outline-row"
+                  data-level={heading.level}
                   key={heading.id}
                   style={{ paddingInlineStart: (heading.level - 1) * 12 }}
                 >
@@ -383,7 +412,11 @@ export default function Reader() {
                   ) : (
                     <span className="outline-toggle" />
                   )}
-                  <button title={heading.title} onClick={() => jumpToHeading(index)}>
+                  <button
+                    className="outline-title"
+                    title={heading.title}
+                    onClick={() => jumpToHeading(index)}
+                  >
                     {heading.title}
                   </button>
                 </div>
@@ -392,6 +425,35 @@ export default function Reader() {
               <p>文档暂无标题</p>
             ))}
         </nav>
+        {outlineOpen && (
+          <div
+            className="outline-divider"
+            role="separator"
+            tabIndex={0}
+            aria-label="大纲宽度"
+            aria-orientation="vertical"
+            aria-controls="document-outline"
+            aria-valuemin={minOutlineWidth}
+            aria-valuemax={maxOutlineWidth}
+            aria-valuenow={outlineWidth}
+            aria-valuetext={`${outlineWidth} 像素`}
+            onPointerDown={(event) => {
+              if (!event.isPrimary || event.button !== 0) return;
+              dragOffset.current = event.clientX - outlineWidth;
+              event.currentTarget.setPointerCapture(event.pointerId);
+            }}
+            onPointerMove={(event) => {
+              if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                setPreferredWidth(clampWidth(event.clientX - dragOffset.current));
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+              event.preventDefault();
+              setPreferredWidth(clampWidth(outlineWidth + (event.key === "ArrowRight" ? 16 : -16)));
+            }}
+          />
+        )}
         {editing ? (
           <textarea
             aria-label="Markdown 源文"
@@ -406,7 +468,7 @@ export default function Reader() {
           <Preview
             content={content}
             path={path}
-            theme={themes[selectedTheme]}
+            theme={activeCss}
             scale={zoomPercent / 100}
             onWheel={onWheel}
           />

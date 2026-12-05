@@ -649,3 +649,12 @@ input {
   font-weight: 700;
   color: inherit;
 }
+#document-outline {
+  background-color: #f3f2ee;
+  color: #1f0909;
+  font-family: "PT Serif", "Times New Roman", serif;
+}
+#document-outline .outline-title:hover,
+#document-outline .outline-toggle:hover {
+  background-color: #e8e7df;
+}
