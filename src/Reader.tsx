@@ -222,12 +222,30 @@ export default function Reader() {
   };
   const activeCss = themes[selectedTheme];
   const outlineCss = useMemo(() => {
-    if (!activeCss) return "";
+    if (selectedTheme !== "custom" || !activeCss) return "";
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(activeCss);
+    // Typora sets its palette on the document root. Give the isolated sidebar
+    // its own copy without applying page-level layout to the desktop window.
+    function adaptRules(rules: CSSRuleList) {
+      for (const rule of Array.from(rules)) {
+        if (rule instanceof CSSStyleRule) {
+          if (rule.selectorText === ":root") rule.selectorText = ":scope";
+          if (rule.selectorText.includes(".outline-expander")) {
+            const glyph = rule.style.content.replace(/["']/g, "");
+            if (glyph === "\uf0da" || glyph === "\uf0d7") {
+              rule.style.content = glyph === "\uf0da" ? '"▸"' : '"▾"';
+            }
+          }
+        } else if (rule instanceof CSSGroupingRule) {
+          adaptRules(rule.cssRules);
+        }
+      }
+    }
+    adaptRules(sheet.cssRules);
     const rules = Array.from(sheet.cssRules, (rule) => rule.cssText).join("\n");
     return `@scope (#document-outline) { ${rules} }`;
-  }, [activeCss]);
+  }, [activeCss, selectedTheme]);
   function selectTheme(name: string) {
     localStorage.setItem(selectedThemeKey, name);
     setSelectedTheme(name);
@@ -359,71 +377,78 @@ export default function Reader() {
       <div className="document-pane" ref={documentPane}>
         <nav
           id="document-outline"
+          data-theme={selectedTheme}
           aria-label="文档大纲"
           hidden={!outlineOpen}
           style={{ width: outlineWidth }}
         >
-          {outlineOpen && outline.length > 0 && (
-            <select
-              aria-label="按标题等级展开"
-              value=""
-              onChange={(event) => {
-                const level = Number(event.target.value);
-                setCollapsed(
-                  new Set(
-                    outline
-                      .filter((heading, index) => {
-                        const childLevel = outline[index + 1]?.level ?? 0;
-                        return childLevel > heading.level && childLevel > level;
-                      })
-                      .map((heading) => heading.id),
-                  ),
-                );
-              }}
-            >
-              <option value="" disabled>
-                按等级展开
-              </option>
-              {[1, 2, 3, 4, 5, 6].map((level) => (
-                <option key={level} value={level}>
-                  {level === 6 ? "全部展开" : `展开到 H${level}`}
+          <div id="typora-sidebar" className="outline-content">
+            {outlineOpen && outline.length > 0 && (
+              <select
+                aria-label="按标题等级展开"
+                value=""
+                onChange={(event) => {
+                  const level = Number(event.target.value);
+                  setCollapsed(
+                    new Set(
+                      outline
+                        .filter((heading, index) => {
+                          const childLevel = outline[index + 1]?.level ?? 0;
+                          return childLevel > heading.level && childLevel > level;
+                        })
+                        .map((heading) => heading.id),
+                    ),
+                  );
+                }}
+              >
+                <option value="" disabled>
+                  按等级展开
                 </option>
-              ))}
-            </select>
-          )}
-          {outlineOpen &&
-            (outline.length ? (
-              visibleHeadings.map(({ heading, index, hasChildren }) => (
-                <div
-                  className="outline-row"
-                  data-level={heading.level}
-                  key={heading.id}
-                  style={{ paddingInlineStart: (heading.level - 1) * 12 }}
-                >
-                  {hasChildren ? (
-                    <button
-                      className="outline-toggle"
-                      aria-expanded={!collapsed.has(heading.id)}
-                      aria-label={(collapsed.has(heading.id) ? "展开 " : "收起 ") + heading.title}
-                      onClick={() => toggleHeading(heading.id)}
-                    >
-                      {collapsed.has(heading.id) ? "▸" : "▾"}
-                    </button>
-                  ) : (
-                    <span className="outline-toggle" />
-                  )}
-                  <button
-                    className="outline-title"
-                    title={heading.title}
-                    onClick={() => jumpToHeading(index)}
+                {[1, 2, 3, 4, 5, 6].map((level) => (
+                  <option key={level} value={level}>
+                    {level === 6 ? "全部展开" : `展开到 H${level}`}
+                  </option>
+                ))}
+              </select>
+            )}
+            {outlineOpen &&
+              (outline.length ? (
+                visibleHeadings.map(({ heading, index, hasChildren }) => (
+                  <div
+                    key={heading.id}
+                    className={`outline-h${heading.level}${hasChildren && !collapsed.has(heading.id) ? " outline-item-open" : ""}`}
                   >
-                    {heading.title}
-                  </button>
-                </div>
-              ))
-            ) : (
-              <p>文档暂无标题</p>
-            ))}
+                    <div
+                      className="outline-row outline-item"
+                      data-level={heading.level}
+                      style={{ paddingInlineStart: (heading.level - 1) * 12 }}
+                    >
+                      {hasChildren ? (
+                        <button
+                          className="outline-toggle outline-expander"
+                          aria-expanded={!collapsed.has(heading.id)}
+                          aria-label={
+                            (collapsed.has(heading.id) ? "展开 " : "收起 ") + heading.title
+                          }
+                          onClick={() => toggleHeading(heading.id)}
+                        />
+                      ) : (
+                        <span className="outline-toggle" />
+                      )}
+                      <button
+                        className="outline-title outline-label"
+                        title={heading.title}
+                        onClick={() => jumpToHeading(index)}
+                      >
+                        {heading.title}
+                      </button>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <p>文档暂无标题</p>
+              ))}
+          </div>
         </nav>
         {outlineOpen && (
           <div

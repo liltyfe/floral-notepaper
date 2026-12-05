@@ -80,18 +80,36 @@ body {
 }
 #document-outline {
   flex: none;
+  overflow: hidden;
+}
+:where(#typora-sidebar) {
+  height: 100%;
   overflow: auto;
   padding: 10px 5px;
+  background-color: var(--side-bar-bg-color, var(--bg-color, transparent));
+  color: var(--text-color, inherit);
+}
+#document-outline[data-theme="newsprint"] > #typora-sidebar {
+  scrollbar-width: thin;
+  scrollbar-color: #a69d91 #f3f2ee;
+}
+:where(.outline-expander)::before {
+  content: "▸";
+}
+:where(.outline-expander[aria-expanded="true"])::before {
+  content: "▾";
 }
 .outline-divider {
   flex: 0 0 8px;
+  margin-inline-end: -8px;
+  position: relative;
+  z-index: 1;
   cursor: col-resize;
   touch-action: none;
   user-select: none;
-  background: linear-gradient(#dedfd9, #dedfd9) center / 1px 100% no-repeat;
 }
 .outline-divider:is(:hover, :active, :focus-visible) {
-  background: linear-gradient(#83958a, #83958a) center / 3px 100% no-repeat;
+  background: linear-gradient(#83958a, #83958a) left / 2px 100% no-repeat;
 }
 .document-pane:has(.outline-divider:active) iframe {
   pointer-events: none;
@@ -120,4 +138,20 @@ body {
   flex: 0 0 22px;
   padding: 6px 0;
   text-align: center;
+}
+#document-outline[data-theme="newsprint"] {
+  background: #f3f2ee;
+  color: #1f0909;
+  font-family: "PT Serif", Georgia, "Songti SC", SimSun, serif;
+  border-inline-end: 1px dashed #c5c5c5;
+}
+#document-outline[data-theme="newsprint"] select {
+  background: #f3f2ee;
+  color: inherit;
+  font-family: inherit;
+  border: 1px solid #bababa;
+}
+#document-outline[data-theme="newsprint"] .outline-row:hover,
+#document-outline[data-theme="newsprint"] button:is(:hover, :focus-visible) {
+  background: #dadada;
 }
