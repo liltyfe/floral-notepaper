@@ -10,23 +10,43 @@ import { toString } from "mdast-util-to-string";
 import rehypeSlug from "rehype-slug";
 import rehypeKatex from "rehype-katex";
 import katexCss from "katex/dist/katex.min.css?inline";
+import defaultCss from "./themes/default.css?inline";
 import newsprintCss from "./themes/newsprint.css?inline";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm, message, open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { Flower, Icon, OutlineLevels, ThemePicker } from "./ReaderControls";
+import welcomeArt from "./assets/writing.svg";
 import "./Reader.css";
 
 const filters = [{ name: "Markdown", extensions: ["md", "markdown"] }];
 const themeKey = "markdown-reader-css";
 const selectedThemeKey = "markdown-reader-theme";
 const read = (path: string) => invoke<string>("read_external_file", { path });
+const headingSelector = "#write :is(h1,h2,h3,h4,h5,h6)";
+
+// Last heading at or before the reading position, even in a long document.
+function headingAt(count: number, before: (index: number) => boolean) {
+  let start = 0,
+    end = count;
+  while (start < end) {
+    const mid = Math.floor((start + end) / 2);
+    if (before(mid)) start = mid + 1;
+    else end = mid;
+  }
+  return start - 1;
+}
+
 const pageCss = `
   body { margin: 0; color: #28302e; font: 17px/1.8 Georgia, "Microsoft YaHei", serif; }
   #write { max-width: 76ch; margin: auto; padding: 32px clamp(20px, 5vw, 64px) 80px; overflow-wrap: anywhere; }
   h1, h2, h3 { line-height: 1.3; } h1 { font-size: 2em; }
   img { max-width: 100%; } pre, .katex-display { overflow-x: auto; }
+  .katex-display { overflow-y: hidden; padding-block: .25em; }
+  :where(h1, h2, h3, h4, h5, h6) { scroll-margin-top: 24px; }
+  :where(html) { scrollbar-width: thin; }
   pre { background: #f3f4f1; padding: 14px; border-radius: 5px; }
   blockquote { margin-left: 0; border-left: 3px solid #c5d0c8; padding-left: 1em; }
   table { border-collapse: collapse; } td, th { border: 1px solid #ccc; padding: .35em .7em; }
@@ -38,12 +58,14 @@ function Preview({
   theme,
   scale,
   onWheel,
+  onHeading,
 }: {
   content: string;
   path: string;
   theme: string;
   scale: number;
   onWheel: (event: WheelEvent) => void;
+  onHeading?: (index: number) => void;
 }) {
   const [body, setBody] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -51,6 +73,37 @@ function Preview({
     doc?.addEventListener("wheel", onWheel, { passive: false });
     return () => doc?.removeEventListener("wheel", onWheel);
   }, [body, onWheel]);
+  useEffect(() => {
+    if (!body || !onHeading) return;
+    const doc = body.ownerDocument;
+    const headings = doc.querySelectorAll(headingSelector);
+    if (!headings.length) return;
+    let frame = 0;
+    function update() {
+      frame = 0;
+      const page = doc.documentElement;
+      if (page.scrollTop > 0 && page.scrollHeight - page.clientHeight - page.scrollTop <= 1) {
+        onHeading?.(headings.length - 1);
+        return;
+      }
+      const index = headingAt(
+        headings.length,
+        (i) => headings[i].getBoundingClientRect().top <= 52,
+      );
+      onHeading?.(Math.max(0, index));
+    }
+    function schedule() {
+      if (!frame) frame = requestAnimationFrame(update);
+    }
+    const observer = new ResizeObserver(schedule);
+    observer.observe(body);
+    doc.addEventListener("scroll", schedule);
+    return () => {
+      observer.disconnect();
+      doc.removeEventListener("scroll", schedule);
+      cancelAnimationFrame(frame);
+    };
+  }, [body, content, onHeading, scale, theme]);
   const documentContent = useMemo(
     () =>
       body && (
@@ -114,6 +167,9 @@ function Preview({
 
 export default function Reader() {
   const [outlineOpen, setOutlineOpen] = useState(false);
+  const [activeHeading, setActiveHeading] = useState(-1);
+  const [writing, setWriting] = useState(false);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const documentPane = useRef<HTMLDivElement>(null);
   const [preferredWidth, setPreferredWidth] = useState(240);
@@ -126,7 +182,8 @@ export default function Reader() {
     observer.observe(pane);
     return () => observer.disconnect();
   }, []);
-  const maxOutlineWidth = Math.max(0, Math.floor(paneWidth - 208));
+  // Leave room for the 16px drag handle and at least 208px for the document.
+  const maxOutlineWidth = Math.max(0, Math.floor(paneWidth - 224));
   const minOutlineWidth = Math.min(140, maxOutlineWidth);
   const clampWidth = (width: number) => Math.max(minOutlineWidth, Math.min(width, maxOutlineWidth));
   const outlineWidth = clampWidth(preferredWidth);
@@ -161,6 +218,14 @@ export default function Reader() {
       return next;
     });
   }
+  function expandToLevel(level: number) {
+    const fold = new Set<string>();
+    outline.forEach((heading, index) => {
+      const childLevel = outline[index + 1]?.level ?? 0;
+      if (childLevel > heading.level && childLevel > level) fold.add(heading.id);
+    });
+    setCollapsed(fold);
+  }
   const visibleHeadings = useMemo(() => {
     let hiddenBelow = 7;
     return outline.flatMap((heading, index) => {
@@ -171,7 +236,8 @@ export default function Reader() {
     });
   }, [outline, collapsed]);
   function jumpToHeading(index: number) {
-    const editor = documentPane.current?.querySelector("textarea");
+    setActiveHeading(index);
+    const editor = editorRef.current;
     if (editor) {
       const offset = outline[index].offset;
       editor.focus();
@@ -182,18 +248,15 @@ export default function Reader() {
       return;
     }
     const doc = documentPane.current?.querySelector("iframe")?.contentDocument;
-    doc?.querySelectorAll("#write :is(h1,h2,h3,h4,h5,h6)")[index]?.scrollIntoView();
+    doc?.querySelectorAll(headingSelector)[index]?.scrollIntoView();
   }
   const [saved, setSaved] = useState("");
   const [editing, setEditing] = useState(true);
   const [zoomPercent, setZoomPercent] = useState(100);
   const targetZoom = useRef(100);
   const zoomFrame = useRef<number | null>(null);
-  const onWheel = useCallback((event: WheelEvent) => {
-    if (!event.ctrlKey || event.deltaY === 0) return;
-    event.preventDefault();
-    const change = Math.sign(event.deltaY) * 5;
-    targetZoom.current = Math.max(60, Math.min(200, targetZoom.current - change));
+  const setZoom = useCallback((value: number) => {
+    targetZoom.current = Math.max(60, Math.min(200, value));
     if (zoomFrame.current === null) {
       zoomFrame.current = requestAnimationFrame(() => {
         zoomFrame.current = null;
@@ -201,6 +264,14 @@ export default function Reader() {
       });
     }
   }, []);
+  const onWheel = useCallback(
+    (event: WheelEvent) => {
+      if (!event.ctrlKey || event.deltaY === 0) return;
+      event.preventDefault();
+      setZoom(targetZoom.current - Math.sign(event.deltaY) * 5);
+    },
+    [setZoom],
+  );
   useEffect(() => {
     window.addEventListener("wheel", onWheel, { passive: false });
     return () => {
@@ -216,7 +287,7 @@ export default function Reader() {
     return customCss ? "custom" : "default";
   });
   const themes: Record<string, string> = {
-    default: "",
+    default: defaultCss,
     newsprint: newsprintCss,
     custom: customCss,
   };
@@ -280,6 +351,7 @@ export default function Reader() {
     setSaved(text);
     setPath(file);
     setCollapsed(new Set());
+    setActiveHeading(-1);
     setEditing(false);
   }
   async function saveFile() {
@@ -348,42 +420,82 @@ export default function Reader() {
     };
   }, []);
   return (
-    <main className="reader">
+    <main className="reader" data-paper={selectedTheme}>
       <style>{outlineCss}</style>
-      <header>
-        <button
-          aria-expanded={outlineOpen}
-          aria-controls="document-outline"
-          onClick={() => setOutlineOpen(!outlineOpen)}
-        >
-          大纲
-        </button>
-        <strong title={path}>
-          {name}
-          {dirty && " •"}
-        </strong>
-        <button disabled={busy} onClick={() => void perform(openFile)}>
-          打开
-        </button>
-        <button disabled={busy} onClick={() => setEditing(!editing)}>
-          {editing ? "预览" : "编辑"}
-        </button>
-        <button disabled={busy || (!dirty && !!path)} onClick={() => void perform(saveFile)}>
-          保存
-        </button>
-        <button disabled={busy} onClick={() => void perform(importTheme)}>
-          导入主题
-        </button>
-        <select
-          aria-label="预览主题"
-          title="预览主题"
-          value={selectedTheme}
-          onChange={(e) => selectTheme(e.target.value)}
-        >
-          <option value="default">默认主题</option>
-          <option value="newsprint">Newsprint</option>
-          {customCss && <option value="custom">自定义主题</option>}
-        </select>
+      <header className="toolbar">
+        <div className="file-info">
+          <div className="brand">
+            <Flower />
+            花笺
+          </div>
+          <button
+            className="keycap"
+            title={outlineOpen ? "收起大纲" : "展开大纲"}
+            aria-label="大纲"
+            aria-expanded={outlineOpen}
+            aria-controls="document-outline"
+            onClick={() => setOutlineOpen(!outlineOpen)}
+          >
+            <Icon name="panel" size={19} />
+          </button>
+          <span className="file-name" title={path || name}>
+            {name}
+          </span>
+          {dirty && <span className="dirty" title="未保存" />}
+        </div>
+        <div className="mode-switch" role="group" aria-label="文档模式">
+          <button
+            disabled={busy}
+            aria-pressed={editing}
+            title="编辑 Markdown 源码"
+            onClick={() => {
+              setWriting(true);
+              setEditing(true);
+              editorRef.current?.focus();
+            }}
+          >
+            <Icon name="edit" />
+            编辑
+          </button>
+          <button
+            disabled={busy}
+            aria-pressed={!editing}
+            title="预览 Markdown"
+            onClick={() => setEditing(false)}
+          >
+            <Icon name="read" />
+            阅读
+          </button>
+        </div>
+        <div className="file-actions">
+          <button
+            className="keycap"
+            disabled={busy}
+            title="打开文档 (Ctrl+O)"
+            aria-label="打开"
+            onClick={() => void perform(openFile)}
+          >
+            <Icon name="folder" size={19} />
+            <span>打开</span>
+          </button>
+          <button
+            className="keycap"
+            disabled={busy || (!dirty && !!path)}
+            title="保存文档 (Ctrl+S)"
+            aria-label="保存"
+            onClick={() => void perform(saveFile)}
+          >
+            <Icon name="save" />
+            <span>保存</span>
+          </button>
+          <ThemePicker
+            selected={selectedTheme}
+            custom={!!customCss}
+            busy={busy}
+            select={selectTheme}
+            onImport={() => void perform(importTheme)}
+          />
+        </div>
       </header>
       {error && <p role="alert">{error}</p>}
       <div className="document-pane" ref={documentPane}>
@@ -395,34 +507,10 @@ export default function Reader() {
           style={{ width: outlineWidth }}
         >
           <div id="typora-sidebar" className="outline-content">
-            {outlineOpen && outline.length > 0 && (
-              <select
-                aria-label="按标题等级展开"
-                value=""
-                onChange={(event) => {
-                  const level = Number(event.target.value);
-                  setCollapsed(
-                    new Set(
-                      outline
-                        .filter((heading, index) => {
-                          const childLevel = outline[index + 1]?.level ?? 0;
-                          return childLevel > heading.level && childLevel > level;
-                        })
-                        .map((heading) => heading.id),
-                    ),
-                  );
-                }}
-              >
-                <option value="" disabled>
-                  按等级展开
-                </option>
-                {[1, 2, 3, 4, 5, 6].map((level) => (
-                  <option key={level} value={level}>
-                    {level === 6 ? "全部展开" : `展开到 H${level}`}
-                  </option>
-                ))}
-              </select>
-            )}
+            <div className="outline-tools">
+              <strong>文档大纲</strong>
+              {outlineOpen && outline.length > 0 && <OutlineLevels onExpand={expandToLevel} />}
+            </div>
             {outlineOpen &&
               (outline.length ? (
                 visibleHeadings.map(({ heading, index, hasChildren }) => (
@@ -433,6 +521,7 @@ export default function Reader() {
                     <div
                       className="outline-row outline-item"
                       data-level={heading.level}
+                      data-current={index === activeHeading}
                       style={{ paddingInlineStart: (heading.level - 1) * 12 }}
                     >
                       {hasChildren ? (
@@ -450,6 +539,7 @@ export default function Reader() {
                       <button
                         className="outline-title outline-label"
                         title={heading.title}
+                        aria-current={index === activeHeading ? "location" : undefined}
                         onClick={() => jumpToHeading(index)}
                       >
                         {heading.title}
@@ -491,26 +581,84 @@ export default function Reader() {
             }}
           />
         )}
-        {editing ? (
-          <textarea
-            aria-label="Markdown 源文"
-            placeholder="写下 Markdown…"
-            spellCheck={false}
-            readOnly={busy}
-            style={{ fontSize: (16 * zoomPercent) / 100 }}
-            value={content}
-            onChange={(e) => setContent(e.target.value)}
-          />
-        ) : (
-          <Preview
-            content={content}
-            path={path}
-            theme={activeCss}
-            scale={zoomPercent / 100}
-            onWheel={onWheel}
-          />
-        )}
+        <div className="sheet">
+          {editing ? (
+            <textarea
+              ref={editorRef}
+              autoFocus={writing || !!path}
+              aria-label="Markdown 源文"
+              placeholder={writing || path ? "写下 Markdown…" : ""}
+              spellCheck={false}
+              readOnly={busy}
+              onFocus={() => setWriting(true)}
+              onSelect={(event) => {
+                if (!outline.length) return;
+                const caret = event.currentTarget.selectionStart;
+                setActiveHeading(headingAt(outline.length, (i) => outline[i].offset <= caret));
+              }}
+              style={{ fontSize: (16 * zoomPercent) / 100 }}
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+            />
+          ) : (
+            <Preview
+              key={path}
+              content={content}
+              path={path}
+              theme={activeCss}
+              scale={zoomPercent / 100}
+              onWheel={onWheel}
+              onHeading={outline.length ? setActiveHeading : undefined}
+            />
+          )}
+          {!path && !content && !writing && editing && (
+            <div className="welcome">
+              <img src={welcomeArt} alt="" />
+              <div>
+                <button
+                  className="keycap"
+                  disabled={busy}
+                  onClick={() => editorRef.current?.focus()}
+                >
+                  <Icon name="edit" />
+                  开始写作
+                </button>
+                <button className="keycap" disabled={busy} onClick={() => void perform(openFile)}>
+                  <Icon name="folder" />
+                  打开文档
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
+      <footer>
+        <span role="status">
+          <Icon name={dirty ? "edit" : path ? "check" : "document"} size={15} />
+          {dirty ? "未保存" : path ? "已保存" : "新建文档"}
+        </span>
+        <div className="zoom" role="group" aria-label="文档缩放">
+          <button
+            title="缩小"
+            aria-label="缩小"
+            disabled={zoomPercent <= 60}
+            onClick={() => setZoom(targetZoom.current - 5)}
+          >
+            <Icon name="minus" size={15} />
+          </button>
+          <button title="重置缩放 (Ctrl + 滚轮调整)" onClick={() => setZoom(100)}>
+            {zoomPercent}%
+          </button>
+          <button
+            title="放大"
+            aria-label="放大"
+            disabled={zoomPercent >= 200}
+            onClick={() => setZoom(targetZoom.current + 5)}
+          >
+            <Icon name="plus" size={15} />
+          </button>
+        </div>
+      </footer>
     </main>
   );
 }
