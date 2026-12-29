@@ -14,7 +14,7 @@ import newsprintCss from "./themes/newsprint.css?inline";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { confirm, open, save } from "@tauri-apps/plugin-dialog";
+import { confirm, message, open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import "./Reader.css";
 
@@ -256,7 +256,7 @@ export default function Reader() {
   const dirty = content !== saved;
   const name = path.split(/[\\/]/).pop() || "未命名.md";
 
-  async function perform(action: () => Promise<void>) {
+  async function perform(action: () => Promise<unknown>) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
@@ -284,18 +284,19 @@ export default function Reader() {
   }
   async function saveFile() {
     const file = path || (await save({ filters, defaultPath: "未命名.md" }));
-    if (!file) return;
+    if (!file) return false;
     if (
       path &&
       (await read(path)) !== saved &&
       !(await confirm("磁盘上的文件已更改。覆盖这些更改？", { kind: "warning" }))
     )
-      return;
+      return false;
     const output = saved.includes("\r\n") ? content.replace(/\r?\n/g, "\r\n") : content;
     await invoke("save_external_file", { path: file, content: output });
     setContent(output);
     setPath(file);
     setSaved(output);
+    return true;
   }
   async function importTheme() {
     const file = await open({ filters: [{ name: "CSS", extensions: ["css"] }] });
@@ -305,8 +306,19 @@ export default function Reader() {
     setCustomCss(css);
     selectTheme(css ? "custom" : "default");
   }
-  const actions = useRef({ openFile, saveFile, discard });
-  actions.current = { openFile, saveFile, discard };
+  async function mayClose() {
+    if (!dirty) return true;
+    const buttons = { yes: "保存并退出", no: "直接退出", cancel: "取消退出" };
+    const choice = await message(`「${name}」有未保存的修改。是否保存后关闭窗口？`, {
+      title: "未保存的修改",
+      kind: "warning",
+      buttons,
+    });
+    if (choice === buttons.yes || choice === "Yes") return saveFile();
+    return choice === buttons.no || choice === "No";
+  }
+  const actions = useRef({ openFile, saveFile, mayClose });
+  actions.current = { openFile, saveFile, mayClose };
   useEffect(() => {
     const win = getCurrentWindow();
     const startup = () =>
@@ -319,7 +331,7 @@ export default function Reader() {
     const closing = win.onCloseRequested((event) => {
       event.preventDefault();
       void perform(async () => {
-        if (await actions.current.discard()) await win.destroy();
+        if (await actions.current.mayClose()) await win.destroy();
       });
     });
     function key(event: KeyboardEvent) {
